@@ -1,0 +1,6 @@
+{
+  "name": "DalalWire",
+  "description": "Autonomous continuous real-time Indian stock market news intelligence platform for NIFTY 50, BANK NIFTY, and SENSEX.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
