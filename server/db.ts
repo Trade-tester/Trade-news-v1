@@ -245,6 +245,14 @@ try {
       AND LOWER(headline) NOT LIKE '%fomc%'
       AND LOWER(headline) NOT LIKE '%rate cut%'
       AND LOWER(headline) NOT LIKE '%rate hike%';
+    UPDATE sources
+    SET status = 'healthy',
+        last_error = NULL,
+        rate_limit_status = 'Nominal (interval increased to 180s)',
+        consecutive_failures = 0,
+        backoff_until = NULL
+    WHERE id IN ('yahoo-india-indices', 'yahoo-macro-commodities')
+      AND (last_error LIKE '%429%' OR status = 'degraded');
   `);
 } catch {
   // Ignore startup cleanup error
@@ -264,6 +272,7 @@ const upsertSourceStmt = db.prepare(`
     category = excluded.category,
     url = excluded.url,
     method = excluded.method,
+    polling_interval_sec = excluded.polling_interval_sec,
     realtime_status = excluded.realtime_status,
     legal_storage_note = excluded.legal_storage_note,
     limitations = excluded.limitations
@@ -285,6 +294,138 @@ for (const s of VERIFIED_SOURCES) {
     enabled: s.enabled ? 1 : 0,
   });
 }
+
+// Continuous Learning Tables: Strategy Weights & Trade Journal
+db.exec(`
+  CREATE TABLE IF NOT EXISTS strategy_weights (
+    strategy_id TEXT PRIMARY KEY,
+    strategy_name TEXT NOT NULL,
+    total_trades INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    scratched INTEGER NOT NULL DEFAULT 0,
+    sum_win_pnl REAL NOT NULL DEFAULT 0,
+    sum_loss_pnl REAL NOT NULL DEFAULT 0,
+    win_rate_pct REAL NOT NULL DEFAULT 50,
+    avg_pnl_pct REAL NOT NULL DEFAULT 0,
+    profit_factor REAL NOT NULL DEFAULT 1.0,
+    weight_multiplier REAL NOT NULL DEFAULT 1.0,
+    last_updated_at TEXT NOT NULL,
+    insight_note TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS trade_journal (
+    id TEXT PRIMARY KEY,
+    index_code TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    strategy_id TEXT NOT NULL,
+    strategy_name TEXT NOT NULL,
+    option_type TEXT NOT NULL,
+    contract_label TEXT NOT NULL,
+    strike_price REAL NOT NULL,
+    spot_at_signal REAL NOT NULL,
+    entry_trigger_spot REAL NOT NULL,
+    target_spot REAL NOT NULL,
+    stop_loss_spot REAL NOT NULL,
+    entry_premium REAL,
+    target_premium REAL,
+    stop_loss_premium REAL,
+    time_machine_win_odds_pct REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    source TEXT NOT NULL DEFAULT 'USER_LOGGED',
+    exit_spot REAL,
+    exit_premium REAL,
+    pnl_pct REAL,
+    mfe_pts REAL NOT NULL DEFAULT 0,
+    mae_pts REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    opened_at TEXT NOT NULL,
+    resolved_at TEXT,
+    last_checked_at TEXT,
+    learning_applied INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_journal_status ON trade_journal(status, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_journal_strategy ON trade_journal(strategy_id);
+
+  CREATE TABLE IF NOT EXISTS learning_episodes (
+    id TEXT PRIMARY KEY,
+    trade_id TEXT NOT NULL,
+    contract_label TEXT NOT NULL,
+    strategy_id TEXT NOT NULL,
+    outcome_category TEXT NOT NULL,
+    target_achieved_pct REAL NOT NULL,
+    failure_or_exit_reason TEXT NOT NULL,
+    lesson_learned TEXT NOT NULL,
+    parameter_change TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_episodes_created ON learning_episodes(created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS trader_calibration (
+    id TEXT PRIMARY KEY,
+    min_entry_score_threshold REAL NOT NULL DEFAULT 2.2,
+    target_scale_factor REAL NOT NULL DEFAULT 1.0,
+    stop_loss_scale_factor REAL NOT NULL DEFAULT 1.0,
+    early_exit_sensitivity TEXT NOT NULL DEFAULT 'BALANCED',
+    total_self_updates INTEGER NOT NULL DEFAULT 0,
+    last_calibrated_at TEXT NOT NULL,
+    calibration_summary TEXT NOT NULL
+  );
+`);
+
+// Safe additive migrations on existing trade_journal databases
+for (const alterSql of [
+  "ALTER TABLE trade_journal ADD COLUMN exit_category TEXT NOT NULL DEFAULT 'ACTIVE'",
+  "ALTER TABLE trade_journal ADD COLUMN exit_reason TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE trade_journal ADD COLUMN target_achieved_pct REAL NOT NULL DEFAULT 0',
+  'ALTER TABLE trade_journal ADD COLUMN peak_target_pct REAL NOT NULL DEFAULT 0',
+  "ALTER TABLE trade_journal ADD COLUMN post_mortem_analysis TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE trade_journal ADD COLUMN self_adaptation_applied TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE trade_journal ADD COLUMN entry_context_json TEXT NOT NULL DEFAULT '{}'",
+  'ALTER TABLE trade_journal ADD COLUMN last_checked_at TEXT',
+]) {
+  try {
+    db.exec(alterSql);
+  } catch {
+    // Column already exists
+  }
+}
+
+const STRATEGY_DEFAULTS: Array<{ id: string; name: string; note: string }> = [
+  { id: 'EMA_STACK', name: 'EMA 9/21/50 Ribbon Stack', note: 'Baseline prior weight (1.00x) — awaiting resolved sample trades.' },
+  { id: 'VWAP_ANCHOR', name: 'Session VWAP Anchor', note: 'Baseline prior weight (1.00x) — awaiting resolved sample trades.' },
+  { id: 'ORB_BREAKOUT', name: '15m Opening Range Breakout', note: 'Baseline prior weight (1.00x) — awaiting resolved sample trades.' },
+  { id: 'SUPERTREND_ATR', name: 'SuperTrend (10,3) + ATR Regime', note: 'Baseline prior weight (1.00x) — awaiting resolved sample trades.' },
+  { id: 'RSI_MACD_MOMENTUM', name: 'RSI (14) + MACD Impulse', note: 'Baseline prior weight (1.00x) — awaiting resolved sample trades.' },
+  { id: 'PA_CANDLE_STRUCTURE', name: 'Candle Pattern & Swing Structure', note: 'Baseline prior weight (1.00x) — awaiting resolved sample trades.' },
+  { id: 'OI_PCR_WALL', name: 'NSE OI Walls, PCR & Breadth', note: 'Baseline prior weight (1.00x) — awaiting resolved sample trades.' },
+];
+
+const seedStrategyStmt = db.prepare(`
+  INSERT OR IGNORE INTO strategy_weights (
+    strategy_id, strategy_name, last_updated_at, insight_note
+  ) VALUES (?, ?, ?, ?)
+`);
+const seedIso = new Date().toISOString();
+for (const st of STRATEGY_DEFAULTS) {
+  seedStrategyStmt.run(st.id, st.name, seedIso, st.note);
+}
+
+db.prepare(`
+  INSERT OR IGNORE INTO trader_calibration (
+    id, min_entry_score_threshold, target_scale_factor, stop_loss_scale_factor,
+    early_exit_sensitivity, total_self_updates, last_calibrated_at, calibration_summary
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`).run(
+  'default',
+  2.2,
+  1.0,
+  1.0,
+  'BALANCED',
+  0,
+  seedIso,
+  'Initial baseline calibration (Entry threshold ±2.20, Target scale 1.00x, SL scale 1.00x). Auto-adapts after every closed prediction.',
+);
 
 // Seed real upcoming macro calendar events relative to current year/month (only if empty)
 const eventCount = (db.prepare('SELECT COUNT(*) as c FROM economic_events').get() as { c: number }).c;

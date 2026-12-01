@@ -4,16 +4,21 @@ import {
   getAllSources,
   getSourceById,
   insertNewsItem,
+  queryNewsItems,
   saveIndexSnapshot,
   updateNewsItem,
   updateSourceHealth,
 } from './db.js';
 import { dispatchAlertsForNews } from './alerts.js';
+import { scanIndexChart } from './chartScanner.js';
+import { getWalkForwardHistoricalBundle } from './historicalBacktest.js';
+import { pollInstitutionalSnapshot } from './institutionalData.js';
+import { evaluateOpenJournalTrades, getLearningDashboard, logJournalTrade } from './learningEngine.js';
 import { pollMacroFlowsAndCommodities } from './macroFlows.js';
-import { pollNseOptionChain } from './nseOptionChain.js';
+import { getCachedOptionChain, pollNseOptionChain } from './nseOptionChain.js';
 import { evaluateDuplication, runStageAProcessing, type RawIngestedArticle } from './stageA.js';
 import { enqueueStageB, setStageBCompleteCallback } from './stageB.js';
-import type { IndexCode, IndexLiveSnapshot, SourceHealth } from './types.js';
+import type { IndexCode, IndexLiveSnapshot, ScannerIndexCode, SourceHealth } from './types.js';
 
 type BroadcastFn = (event: string, payload: unknown) => void;
 
@@ -203,8 +208,9 @@ export async function pollSingleSource(sourceId: string): Promise<{ newCount: nu
   const nowIso = new Date().toISOString();
   const startMs = Date.now();
   const headers: Record<string, string> = {
-    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     Accept: source.method === 'json_api' ? 'application/json, text/plain, */*' : 'application/rss+xml, application/xml, text/xml, */*',
+    'Accept-Language': 'en-US,en;q=0.9',
   };
   if (source.etag) headers['If-None-Match'] = source.etag;
   if (source.lastModified) headers['If-Modified-Since'] = source.lastModified;
@@ -215,8 +221,12 @@ export async function pollSingleSource(sourceId: string): Promise<{ newCount: nu
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 9000);
-    const resp = await fetch(source.url, { signal: controller.signal, headers });
+    let resp = await fetch(source.url, { signal: controller.signal, headers });
     clearTimeout(timer);
+    if (resp.status === 429) {
+      await new Promise((r) => setTimeout(r, 2500));
+      resp = await fetch(source.url, { signal: AbortSignal.timeout(9000), headers });
+    }
     const responseTimeMs = Date.now() - startMs;
 
     if (resp.status === 304) {
@@ -537,6 +547,67 @@ export async function pollLiveIndexQuotes(): Promise<IndexLiveSnapshot[]> {
 
   await pollNseOptionChain().catch(() => {});
   const macroFlows = await pollMacroFlowsAndCommodities().catch(() => null);
+  await pollInstitutionalSnapshot(false).catch(() => null);
+
+  // Continuous Learning loop: recheck open predictions against live NSE spot, chart structure, breadth, and breaking news
+  try {
+    const liveScans: Partial<Record<ScannerIndexCode, Awaited<ReturnType<typeof scanIndexChart>> | null>> = {};
+    for (const idx of ['NIFTY_50', 'BANK_NIFTY'] as ScannerIndexCode[]) {
+      liveScans[idx] = await scanIndexChart(idx, '15m').catch(() => null);
+    }
+    await getWalkForwardHistoricalBundle().catch(() => null);
+    const recentNewsItems = queryNewsItems({ limit: 35 }).items;
+    const resolvedTrades = evaluateOpenJournalTrades(results, getCachedOptionChain, liveScans, recentNewsItems);
+    let anyLogged = false;
+    for (const idx of ['NIFTY_50', 'BANK_NIFTY'] as ScannerIndexCode[]) {
+      const scan = liveScans[idx];
+      if (
+        scan &&
+        scan.tradeTicket.action !== 'WAIT' &&
+        scan.tradeTicket.optionType !== 'NONE' &&
+        scan.tradeTicket.strikePrice !== null &&
+        scan.tradeTicket.spotEntryTrigger !== null &&
+        scan.tradeTicket.spotTarget1 !== null &&
+        scan.tradeTicket.spotStopLoss !== null &&
+        scan.mtfConfluence.alignedCount >= 2 &&
+        scan.timeMachine.honestOddsPct >= 54
+      ) {
+        const res = logJournalTrade({
+          indexCode: idx,
+          timeframe: '15m',
+          strategyId: scan.tradeTicket.dominantStrategyId,
+          strategyName: scan.tradeTicket.dominantStrategyName,
+          optionType: scan.tradeTicket.optionType,
+          contractLabel: scan.tradeTicket.contractLabel || `${scan.displayName} ${scan.tradeTicket.strikePrice} ${scan.tradeTicket.optionType}`,
+          strikePrice: scan.tradeTicket.strikePrice,
+          spotAtSignal: scan.spotPrice,
+          entryTriggerSpot: scan.tradeTicket.spotEntryTrigger,
+          targetSpot: scan.tradeTicket.spotTarget1,
+          stopLossSpot: scan.tradeTicket.spotStopLoss,
+          entryPremium: scan.tradeTicket.liveLtp,
+          targetPremium: null,
+          stopLossPremium: scan.tradeTicket.premiumStopLoss,
+          timeMachineWinOddsPct: scan.timeMachine.honestOddsPct,
+          source: 'AUTO_SCANNER',
+          notes: `Autonomous Institutional 15m ${scan.trendRegime} (${scan.mtfConfluence.alignedCount}/3 MTF, ${scan.timeMachine.honestOddsPct}% calibrated odds).`,
+          entryContext: {
+            rsi14: scan.indicators.rsi14,
+            compositeScore: scan.tradeTicket.compositeScore,
+            supertrendDir: scan.indicators.supertrendDir,
+            indiaVix: scan.indiaVix,
+            advances: scan.breadth.advances,
+            declines: scan.breadth.declines,
+          },
+        });
+        if (res.created) anyLogged = true;
+      }
+    }
+    if (resolvedTrades.length > 0 || anyLogged) {
+      broadcast('learning:update', getLearningDashboard());
+    }
+  } catch {
+    // Non-fatal
+  }
 
   if (results.length > 0) {
     broadcast('index:quotes', results);
@@ -553,6 +624,8 @@ function scheduleNextSourcePoll(source: SourceHealth, immediate = false): void {
   if (!running || !source.enabled) return;
 
   let delayMs = immediate ? Math.floor(Math.random() * 1500) : source.pollingIntervalSec * 1000;
+  if (immediate && source.id === 'yahoo-india-indices') delayMs = 12000;
+  if (immediate && source.id === 'yahoo-macro-commodities') delayMs = 28000;
   if (!immediate && source.backoffUntil) {
     const remaining = new Date(source.backoffUntil).getTime() - Date.now();
     if (remaining > delayMs) delayMs = remaining;

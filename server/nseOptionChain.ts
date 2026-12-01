@@ -26,6 +26,9 @@ export interface LiveOptionChainSummary {
   pcr: number | null;
   maxCeOiStrike: number | null;
   maxPeOiStrike: number | null;
+  maxPainStrike: number | null;
+  ceOiChangeTotal: number | null;
+  peOiChangeTotal: number | null;
   strikes: OptionContractQuote[];
   fetchedAt: string;
   source: string;
@@ -74,6 +77,21 @@ async function fetchNseJson<T>(url: string): Promise<T> {
   }
 }
 
+function daysUntilNseExpiry(expiryDate: string): number {
+  const parts = expiryDate.split('-');
+  if (parts.length !== 3) return 5;
+  const months: Record<string, number> = {
+    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+  };
+  const day = Number(parts[0]);
+  const mon = months[parts[1].toLowerCase()];
+  const year = Number(parts[2]);
+  if (!Number.isFinite(day) || mon === undefined || !Number.isFinite(year)) return 5;
+  const expiryUtc = Date.UTC(year, mon, day, 10, 0, 0);
+  return (expiryUtc - Date.now()) / (1000 * 60 * 60 * 24);
+}
+
 export async function pollNseOptionChain(): Promise<void> {
   const targets: Array<{ index: 'NIFTY_50' | 'BANK_NIFTY'; nseSymbol: 'NIFTY' | 'BANKNIFTY'; step: number }> = [
     { index: 'NIFTY_50', nseSymbol: 'NIFTY', step: 50 },
@@ -85,7 +103,12 @@ export async function pollNseOptionChain(): Promise<void> {
       const info = await fetchNseJson<{ expiryDates?: string[] }>(
         `https://www.nseindia.com/api/option-chain-contract-info?symbol=${t.nseSymbol}`,
       );
-      const nearestExpiry = info.expiryDates?.[0];
+      const expiries = info.expiryDates || [];
+      if (expiries.length === 0) continue;
+      // Avoid 0-DTE / < 1.25 DTE expiring contracts where options decay into illiquid lottery tickets; roll to next weekly expiry
+      const frontExpiry = expiries[0];
+      const nearestExpiry =
+        daysUntilNseExpiry(frontExpiry) < 1.25 && expiries[1] ? expiries[1] : frontExpiry;
       if (!nearestExpiry) continue;
 
       const oc = await fetchNseJson<{
@@ -112,6 +135,8 @@ export async function pollNseOptionChain(): Promise<void> {
 
       let totalCeOi = 0;
       let totalPeOi = 0;
+      let ceOiChangeTotal = 0;
+      let peOiChangeTotal = 0;
       let maxCeOi = -1;
       let maxCeOiStrike: number | null = null;
       let maxPeOi = -1;
@@ -125,12 +150,36 @@ export async function pollNseOptionChain(): Promise<void> {
             maxCeOiStrike = r.strikePrice;
           }
         }
+        if (typeof r.CE?.changeinOpenInterest === 'number') {
+          ceOiChangeTotal += r.CE.changeinOpenInterest;
+        }
         if (typeof r.PE?.openInterest === 'number') {
           totalPeOi += r.PE.openInterest;
           if (r.PE.openInterest > maxPeOi) {
             maxPeOi = r.PE.openInterest;
             maxPeOiStrike = r.strikePrice;
           }
+        }
+        if (typeof r.PE?.changeinOpenInterest === 'number') {
+          peOiChangeTotal += r.PE.changeinOpenInterest;
+        }
+      }
+
+      // Compute Max Pain strike across strikes within +-10 steps of ATM
+      const painCandidates = rows.filter((r) => Math.abs(r.strikePrice - atmStrike) <= t.step * 12);
+      let maxPainStrike: number | null = null;
+      let minTotalPain = Infinity;
+      for (const cand of painCandidates) {
+        let pain = 0;
+        for (const r of painCandidates) {
+          const ceOi = typeof r.CE?.openInterest === 'number' ? r.CE.openInterest : 0;
+          const peOi = typeof r.PE?.openInterest === 'number' ? r.PE.openInterest : 0;
+          if (cand.strikePrice > r.strikePrice) pain += (cand.strikePrice - r.strikePrice) * ceOi;
+          if (cand.strikePrice < r.strikePrice) pain += (r.strikePrice - cand.strikePrice) * peOi;
+        }
+        if (pain < minTotalPain) {
+          minTotalPain = pain;
+          maxPainStrike = cand.strikePrice;
         }
       }
 
@@ -160,6 +209,9 @@ export async function pollNseOptionChain(): Promise<void> {
         pcr: totalCeOi > 0 ? Number((totalPeOi / totalCeOi).toFixed(2)) : null,
         maxCeOiStrike,
         maxPeOiStrike,
+        maxPainStrike,
+        ceOiChangeTotal,
+        peOiChangeTotal,
         strikes,
         fetchedAt: new Date().toISOString(),
         source: 'NSE India Option Chain v3 (Live)',

@@ -33,14 +33,33 @@ import {
   updatePriorityRules,
   updateSourceHealth,
 } from './server/db.js';
+import { getMultiIndexScreener, scanIndexChart } from './server/chartScanner.js';
+import { getCachedInstitutionalSnapshot, pollInstitutionalSnapshot } from './server/institutionalData.js';
+import {
+  evaluateOpenJournalTrades,
+  getLearningDashboard,
+  getLearningDashboardFullAsync,
+  logJournalTrade,
+  resolveJournalTrade,
+} from './server/learningEngine.js';
 import { getCachedMacroFlows, pollMacroFlowsAndCommodities } from './server/macroFlows.js';
+import { getCachedOptionChain } from './server/nseOptionChain.js';
 import { buildOptionScenarioForIndex, getAllOptionPlaybooks } from './server/optionsPlaybook.js';
 import { generateAlwaysOnDeploymentBundle } from './server/python_export.js';
 import { generateIntelligencePdfBuffer } from './server/reports.js';
 import { DOCUMENTED_UNAVAILABLE_SOURCES } from './server/sources.js';
 import { getActiveStageBEngineMode, getStageBQueueDepth } from './server/stageB.js';
 import { runAcceptanceTestSuite } from './server/tests.js';
-import type { IndexCode, PriorityLevel, SentimentDirection, SystemMetrics } from './server/types.js';
+import type {
+  IndexCode,
+  PriorityLevel,
+  ScannerIndexCode,
+  ScannerTimeframe,
+  SentimentDirection,
+  StrategyId,
+  SystemMetrics,
+  TradeExitCategory,
+} from './server/types.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const app = express();
@@ -155,6 +174,143 @@ app.get('/api/macro-flows', async (req: Request, res: Response) => {
 
 app.get('/api/options/playbook', (_req: Request, res: Response) => {
   res.json({ playbooks: getAllOptionPlaybooks() });
+});
+
+app.get('/api/scanner', async (req: Request, res: Response) => {
+  const rawIdx = typeof req.query.index === 'string' ? req.query.index : 'NIFTY_50';
+  const index: ScannerIndexCode = rawIdx === 'BANK_NIFTY' ? 'BANK_NIFTY' : 'NIFTY_50';
+  const rawTf = typeof req.query.timeframe === 'string' ? req.query.timeframe : '15m';
+  const timeframe: ScannerTimeframe = rawTf === '5m' || rawTf === '60m' ? rawTf : '15m';
+  try {
+    const result = await scanIndexChart(index, timeframe);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Chart scanner failed' });
+  }
+});
+
+app.get('/api/screener', async (_req: Request, res: Response) => {
+  try {
+    const screener = await getMultiIndexScreener();
+    res.json(screener);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Screener scan failed' });
+  }
+});
+
+app.get('/api/institutional', async (req: Request, res: Response) => {
+  try {
+    const snap = req.query.refresh === '1' ? await pollInstitutionalSnapshot(true) : getCachedInstitutionalSnapshot();
+    res.json(snap);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Institutional data unavailable' });
+  }
+});
+
+app.get('/api/learning', async (_req: Request, res: Response) => {
+  try {
+    const dashboard = await getLearningDashboardFullAsync();
+    res.json(dashboard);
+  } catch {
+    res.json(getLearningDashboard());
+  }
+});
+
+app.post('/api/journal', (req: Request, res: Response) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const indexCode: ScannerIndexCode = body.indexCode === 'BANK_NIFTY' ? 'BANK_NIFTY' : 'NIFTY_50';
+  const rawTf = String(body.timeframe || '15m');
+  const timeframe: ScannerTimeframe = rawTf === '5m' || rawTf === '60m' ? rawTf : '15m';
+  const optionType: 'CE' | 'PE' = body.optionType === 'PE' ? 'PE' : 'CE';
+  const strategyId = String(body.strategyId || 'EMA_STACK') as StrategyId;
+  const strategyName = String(body.strategyName || strategyId);
+  const contractLabel = String(body.contractLabel || `${indexCode} ${body.strikePrice || ''} ${optionType}`);
+  const strikePrice = Number(body.strikePrice || 0);
+  const spotAtSignal = Number(body.spotAtSignal || 0);
+  const entryTriggerSpot = Number(body.entryTriggerSpot || spotAtSignal);
+  const targetSpot = Number(body.targetSpot || 0);
+  const stopLossSpot = Number(body.stopLossSpot || 0);
+  const timeMachineWinOddsPct = Number(body.timeMachineWinOddsPct || 50);
+
+  if (!spotAtSignal || !targetSpot || !stopLossSpot) {
+    res.status(400).json({ error: 'spotAtSignal, targetSpot, and stopLossSpot are required' });
+    return;
+  }
+
+  const created = logJournalTrade({
+    indexCode,
+    timeframe,
+    strategyId,
+    strategyName,
+    optionType,
+    contractLabel,
+    strikePrice,
+    spotAtSignal,
+    entryTriggerSpot,
+    targetSpot,
+    stopLossSpot,
+    entryPremium: typeof body.entryPremium === 'number' ? body.entryPremium : null,
+    targetPremium: typeof body.targetPremium === 'number' ? body.targetPremium : null,
+    stopLossPremium: typeof body.stopLossPremium === 'number' ? body.stopLossPremium : null,
+    timeMachineWinOddsPct,
+    source: 'USER_LOGGED',
+    notes: typeof body.notes === 'string' ? body.notes : undefined,
+    entryContext:
+      body.entryContext && typeof body.entryContext === 'object'
+        ? (body.entryContext as Record<string, unknown>)
+        : undefined,
+  });
+
+  const dashboard = getLearningDashboard();
+  broadcastSse('learning:update', dashboard);
+  res.json({ ...created, dashboard });
+});
+
+app.post('/api/journal/recheck', async (_req: Request, res: Response) => {
+  try {
+    const snapshots = getLatestIndexSnapshots();
+    const [nScan, bScan] = await Promise.all([
+      scanIndexChart('NIFTY_50', '15m').catch(() => null),
+      scanIndexChart('BANK_NIFTY', '15m').catch(() => null),
+      pollInstitutionalSnapshot(true).catch(() => null),
+    ]);
+    const recentNews = queryNewsItems({ limit: 35 }).items;
+    const resolved = evaluateOpenJournalTrades(
+      snapshots,
+      getCachedOptionChain,
+      { NIFTY_50: nScan, BANK_NIFTY: bScan },
+      recentNews,
+    );
+    const dashboard = await getLearningDashboardFullAsync();
+    broadcastSse('learning:update', dashboard);
+    res.json({ recheckedAt: new Date().toISOString(), resolvedCount: resolved.length, resolved, dashboard });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Recheck failed' });
+  }
+});
+
+app.post('/api/journal/:id/resolve', (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const body = (req.body || {}) as Record<string, unknown>;
+  const rawStatus = String(body.status || '').toUpperCase();
+  if (rawStatus !== 'WON' && rawStatus !== 'LOST' && rawStatus !== 'SCRATCHED' && rawStatus !== 'EARLY_EXIT') {
+    res.status(400).json({ error: 'status must be WON, LOST, SCRATCHED, or EARLY_EXIT' });
+    return;
+  }
+  const outcome = resolveJournalTrade(id, rawStatus, {
+    exitSpot: typeof body.exitSpot === 'number' ? body.exitSpot : null,
+    exitPremium: typeof body.exitPremium === 'number' ? body.exitPremium : null,
+    exitCategory: typeof body.exitCategory === 'string' ? (body.exitCategory as TradeExitCategory) : undefined,
+    exitReason: typeof body.exitReason === 'string' ? body.exitReason : undefined,
+    notes: typeof body.notes === 'string' ? body.notes : undefined,
+  });
+  if (!outcome) {
+    res.status(404).json({ error: 'Journal trade not found' });
+    return;
+  }
+  const dashboard = getLearningDashboard();
+  broadcastSse('learning:update', dashboard);
+  res.json({ ...outcome, dashboard });
 });
 
 app.get('/api/options/playbook/:newsId', (req: Request, res: Response) => {

@@ -4,6 +4,7 @@ import type {
   FiiDiiFlowEntry,
   MacroFlowsAndCommodities,
 } from './types.js';
+import { fetchYahooChartSafe } from './yahooClient.js';
 
 const NSE_FII_URL = 'https://www.nseindia.com/api/fiidiiTradeReact';
 const NSE_FII_HEADERS = {
@@ -175,35 +176,11 @@ async function fetchNseFiiDii(): Promise<{
 }
 
 async function fetchYahooCommodityQuote(spec: (typeof COMMODITY_SPECS)[number], fetchedAt: string): Promise<CommodityMacroQuote> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
   try {
-    const resp = await fetch(
-      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(spec.symbol)}?interval=1d&range=5d`,
-      { signal: controller.signal, headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36' } },
-    );
-    if (!resp.ok) throw new Error(`Yahoo HTTP ${resp.status}`);
-    const data = (await resp.json()) as {
-      chart?: {
-        result?: Array<{
-          meta?: {
-            regularMarketPrice?: number;
-            chartPreviousClose?: number;
-          };
-          indicators?: {
-            quote?: Array<{
-              close?: Array<number | null>;
-            }>;
-          };
-        }>;
-      };
-    };
-
-    const res = data.chart?.result?.[0];
-    const meta = res?.meta;
-    const closes = (res?.indicators?.quote?.[0]?.close || []).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-    const rawPrice = meta?.regularMarketPrice ?? (closes.length > 0 ? closes[closes.length - 1] : null);
-    const rawPrev = closes.length >= 2 ? closes[closes.length - 2] : meta?.chartPreviousClose ?? null;
+    const entry = await fetchYahooChartSafe(spec.symbol, '1d', '5d', 90_000);
+    const closes = entry.bars.map((b) => b.close);
+    const rawPrice = entry.metaPrice ?? (closes.length > 0 ? closes[closes.length - 1] : null);
+    const rawPrev = closes.length >= 2 ? closes[closes.length - 2] : entry.metaPrevClose ?? null;
 
     const price = rawPrice !== null ? Number(rawPrice.toFixed(spec.decimals)) : null;
     const prevClose = rawPrev !== null ? Number(rawPrev.toFixed(spec.decimals)) : null;
@@ -241,8 +218,6 @@ async function fetchYahooCommodityQuote(spec: (typeof COMMODITY_SPECS)[number], 
       impactNote: 'Quote temporarily unavailable',
       fetchedAt,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

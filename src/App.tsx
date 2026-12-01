@@ -3,6 +3,7 @@ import {
   BarChart3,
   Bell,
   Calendar,
+  CandlestickChart,
   Database,
   Menu,
   Moon,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertsAndOpsView } from './components/AlertsAndOpsView';
+import { ChartScannerView } from './components/ChartScannerView';
 import { HistoricalResearchView } from './components/HistoricalResearchView';
 import { IndexIntelligenceView } from './components/IndexIntelligenceView';
 import { NewsDetailDrawer } from './components/NewsDetailDrawer';
@@ -21,6 +23,7 @@ import type {
   AlertRecord,
   IndexCode,
   IndexLiveSnapshot,
+  LearningDashboardPayload,
   MacroFlowsAndCommodities,
   NewsItem,
   OverviewPayload,
@@ -37,7 +40,7 @@ import {
   sentimentTextClass,
 } from './utils/format';
 
-type NavTab = 'overview' | 'indices' | 'sources' | 'historical' | 'alerts';
+type NavTab = 'overview' | 'indices' | 'scanner' | 'sources' | 'historical' | 'alerts';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
@@ -49,6 +52,7 @@ export default function App() {
   const [sources, setSources] = useState<SourceHealth[]>([]);
   const [snapshots, setSnapshots] = useState<IndexLiveSnapshot[]>([]);
   const [macroFlows, setMacroFlows] = useState<MacroFlowsAndCommodities | null>(null);
+  const [liveLearningUpdate, setLiveLearningUpdate] = useState<LearningDashboardPayload | null>(null);
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
 
@@ -114,6 +118,11 @@ export default function App() {
     es.addEventListener('macro:flows', (ev) => {
       const data = JSON.parse((ev as MessageEvent).data) as MacroFlowsAndCommodities;
       setMacroFlows(data);
+    });
+
+    es.addEventListener('learning:update', (ev) => {
+      const data = JSON.parse((ev as MessageEvent).data) as LearningDashboardPayload;
+      setLiveLearningUpdate(data);
     });
 
     es.addEventListener('source:health', (ev) => {
@@ -257,6 +266,7 @@ export default function App() {
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
     { id: 'overview', label: 'Live Overview', icon: Activity },
     { id: 'indices', label: 'Index Intelligence', icon: BarChart3 },
+    { id: 'scanner', label: 'Chart Scanner & Time Machine', icon: CandlestickChart },
     { id: 'sources', label: 'Source Health', icon: Radio },
     { id: 'historical', label: 'Historical & Learning', icon: Database },
     { id: 'alerts', label: 'Alerts & Operations', icon: Bell },
@@ -265,6 +275,7 @@ export default function App() {
   const tabTitles: Record<NavTab, string> = {
     overview: 'Live Intelligence Overview',
     indices: 'NIFTY 50, BANK NIFTY & SENSEX Intelligence',
+    scanner: 'NSE Live Chart Scanner, Option Screener & Time Machine',
     sources: 'Source Connectors & Detection Latency',
     historical: 'Historical Research & Accuracy Evaluation',
     alerts: 'Alert Delivery, Acceptance Tests & Deployment',
@@ -962,6 +973,10 @@ export default function App() {
               snapshots={snapshots}
               onSelectNews={(item) => setSelectedNews(item)}
             />
+          )}
+
+          {activeTab === 'scanner' && (
+            <ChartScannerView liveLearningUpdate={liveLearningUpdate} />
           )}
 
           {activeTab === 'sources' && (

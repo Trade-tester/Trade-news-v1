@@ -406,3 +406,475 @@ export interface SystemMetrics {
   stageBMode: 'gemini' | 'deterministic';
   dbPath: string;
 }
+
+export type ScannerIndexCode = 'NIFTY_50' | 'BANK_NIFTY';
+export type ScannerTimeframe = '5m' | '15m' | '60m';
+
+export type StrategyId =
+  | 'EMA_STACK'
+  | 'VWAP_ANCHOR'
+  | 'ORB_BREAKOUT'
+  | 'SUPERTREND_ATR'
+  | 'RSI_MACD_MOMENTUM'
+  | 'PA_CANDLE_STRUCTURE'
+  | 'OI_PCR_WALL';
+
+export interface OhlcBar {
+  time: number; // unix seconds
+  isoTime: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  ema9?: number | null;
+  ema21?: number | null;
+  ema50?: number | null;
+  vwap?: number | null;
+  supertrend?: number | null;
+  supertrendDir?: 1 | -1;
+}
+
+export interface StrategySignal {
+  strategyId: StrategyId;
+  strategyName: string;
+  category: 'Technical' | 'Price Action' | 'OI & Breadth';
+  signal: 'CE' | 'PE' | 'NEUTRAL';
+  rawScore: number; // -2 to +2
+  learnedWeight: number; // 0.45 to 1.65
+  weightedContribution: number;
+  reading: string;
+  reason: string;
+}
+
+export interface TimeMachinePercentileStep {
+  step: number;
+  label: string;
+  p10: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+}
+
+export interface HistoricalSetupMatch {
+  date: string;
+  entrySpot: number;
+  maxHigh: number;
+  minLow: number;
+  closeSpot: number;
+  forwardReturnPct: number;
+  outcome: 'WIN' | 'LOSS' | 'FLAT';
+}
+
+export interface TimeMachineReport {
+  simulationsRun: number;
+  horizonLabel: string;
+  stepsSimulated: number;
+  setupSignature: string;
+  directionEvaluated: 'CE' | 'PE' | 'NEUTRAL';
+  spotStart: number;
+  targetSpot: number;
+  stopLossSpot: number;
+  simTargetFirstPct: number;
+  simStopFirstPct: number;
+  simNeitherPct: number;
+  simExpectedSpotPts: number;
+  simExpectedOptionReturnPct: number;
+  simMedianClose: number;
+  simP10Close: number;
+  simP90Close: number;
+  percentilePaths: TimeMachinePercentileStep[];
+  historicalDaysScanned: number;
+  historicalMatchesCount: number;
+  historicalWinRatePct: number | null;
+  historicalAvgReturnPct: number | null;
+  historicalMedianReturnPct: number | null;
+  historicalWorstDrawdownPct: number | null;
+  recentHistoricalMatches: HistoricalSetupMatch[];
+  honestOddsPct: number;
+  honestOddsVerdict: 'FAVORABLE_EDGE' | 'MARGINAL_EDGE' | 'NO_EDGE';
+  honestCaveat: string;
+}
+
+export interface IndexBreadthInfo {
+  advances: number | null;
+  declines: number | null;
+  unchanged: number | null;
+  peRatio: number | null;
+  pbRatio: number | null;
+  maxPainStrike: number | null;
+  ceOiChangeTotal: number | null;
+  peOiChangeTotal: number | null;
+}
+
+export interface ChartScannerResult {
+  index: ScannerIndexCode;
+  displayName: string;
+  timeframe: ScannerTimeframe;
+  spotPrice: number;
+  dayOpen: number | null;
+  dayHigh: number | null;
+  dayLow: number | null;
+  previousClose: number | null;
+  indiaVix: number | null;
+  trendRegime: 'Strong Uptrend' | 'Bullish Bias' | 'Rangebound / Chop' | 'Bearish Bias' | 'Strong Downtrend';
+  marketRegime?: 'TRENDING_BULL' | 'TRENDING_BEAR' | 'RANGE_BOUND' | 'HIGH_VOL_BREAKOUT';
+  cprClassification?: 'NARROW' | 'MODERATE' | 'WIDE';
+  mtfConfluence: {
+    tf5m: 'CE' | 'PE' | 'NEUTRAL';
+    tf15m: 'CE' | 'PE' | 'NEUTRAL';
+    tf60m: 'CE' | 'PE' | 'NEUTRAL';
+    alignedCount: number;
+  };
+  indicators: {
+    ema9: number | null;
+    ema21: number | null;
+    ema50: number | null;
+    vwap: number | null;
+    rsi14: number | null;
+    adx14?: number | null;
+    macdHist: number | null;
+    atr14: number | null;
+    supertrendLevel: number | null;
+    supertrendDir: 'BULLISH' | 'BEARISH' | 'FLAT';
+    orbHigh: number | null;
+    orbLow: number | null;
+    bbWidthPct: number | null;
+    candlePattern: string;
+    structurePattern: string;
+  };
+  pivots: {
+    pp: number;
+    r1: number;
+    r2: number;
+    s1: number;
+    s2: number;
+  } | null;
+  breadth: IndexBreadthInfo;
+  strategySignals: StrategySignal[];
+  tradeTicket: {
+    action: 'BUY_CE' | 'BUY_PE' | 'WAIT';
+    optionType: 'CE' | 'PE' | 'NONE';
+    dominantStrategyId: StrategyId;
+    dominantStrategyName: string;
+    conviction: 'High' | 'Medium' | 'Low';
+    compositeScore: number;
+    contractLabel: string | null;
+    strikePrice: number | null;
+    expiryDate: string | null;
+    lotSize?: number;
+    capitalRequiredInr?: number | null;
+    liveLtp: number | null;
+    bid: number | null;
+    ask: number | null;
+    iv: number | null;
+    greeks: OptionGreeks | null;
+    spotEntryTrigger: number | null;
+    spotTarget1: number | null;
+    spotTarget2: number | null;
+    spotStopLoss: number | null;
+    premiumTarget: string;
+    premiumStopLoss: number | null;
+    riskRewardRatio: string;
+    entryRule: string;
+    exitRules: string[];
+    invalidationRule?: string;
+    timeExitRule?: string;
+  };
+  timeMachine: TimeMachineReport;
+  bars: OhlcBar[];
+  scannedAt: string;
+  dataSourceNote: string;
+}
+
+export interface ScreenerRow {
+  index: ScannerIndexCode;
+  displayName: string;
+  timeframe: ScannerTimeframe;
+  spotPrice: number;
+  changePct: number | null;
+  trendRegime: string;
+  candlePattern: string;
+  rsi14: number | null;
+  pcr: number | null;
+  maxPainStrike: number | null;
+  advances: number | null;
+  declines: number | null;
+  action: 'BUY_CE' | 'BUY_PE' | 'WAIT';
+  contractLabel: string | null;
+  liveLtp: number | null;
+  spotEntryTrigger: number | null;
+  spotTarget1: number | null;
+  spotStopLoss: number | null;
+  riskRewardRatio: string;
+  honestOddsPct: number;
+  dominantStrategy: string;
+  learnedWeight: number;
+  conviction: 'High' | 'Medium' | 'Low';
+}
+
+export type TradeExitCategory =
+  | 'ACTIVE'
+  | 'TARGET_HIT'
+  | 'STOP_LOSS_HIT'
+  | 'EARLY_EXIT_CHART'
+  | 'EARLY_EXIT_CONDITION'
+  | 'EARLY_EXIT_NEWS'
+  | 'MANUAL_CLOSE';
+
+export interface JournalTradeRecord {
+  id: string;
+  indexCode: ScannerIndexCode;
+  timeframe: ScannerTimeframe;
+  strategyId: StrategyId;
+  strategyName: string;
+  optionType: 'CE' | 'PE';
+  contractLabel: string;
+  strikePrice: number;
+  spotAtSignal: number;
+  entryTriggerSpot: number;
+  targetSpot: number;
+  stopLossSpot: number;
+  entryPremium: number | null;
+  targetPremium: number | null;
+  stopLossPremium: number | null;
+  timeMachineWinOddsPct: number;
+  status: 'OPEN' | 'WON' | 'LOST' | 'SCRATCHED' | 'EARLY_EXIT';
+  exitCategory: TradeExitCategory;
+  exitReason: string;
+  targetAchievedPct: number;
+  peakTargetPct: number;
+  postMortemAnalysis: string;
+  selfAdaptationApplied: string;
+  source: 'USER_LOGGED' | 'AUTO_SCANNER';
+  exitSpot: number | null;
+  exitPremium: number | null;
+  pnlPct: number | null;
+  mfePts: number;
+  maePts: number;
+  notes: string;
+  openedAt: string;
+  resolvedAt: string | null;
+  lastCheckedAt: string | null;
+  learningApplied: boolean;
+}
+
+export interface StrategyLearningWeight {
+  strategyId: StrategyId;
+  strategyName: string;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  scratched: number;
+  winRatePct: number;
+  avgPnlPct: number;
+  profitFactor: number;
+  weightMultiplier: number;
+  lastUpdatedAt: string;
+  insightNote: string;
+}
+
+export interface TraderCalibrationState {
+  minEntryScoreThreshold: number;
+  targetScaleFactor: number;
+  stopLossScaleFactor: number;
+  earlyExitSensitivity: 'STRICT' | 'BALANCED' | 'PATIENT';
+  totalSelfUpdates: number;
+  lastCalibratedAt: string;
+  calibrationSummary: string;
+}
+
+export interface LearningEpisode {
+  id: string;
+  tradeId: string;
+  contractLabel: string;
+  strategyId: StrategyId;
+  outcomeCategory: TradeExitCategory;
+  targetAchievedPct: number;
+  failureOrExitReason: string;
+  lessonLearned: string;
+  parameterChange: string;
+  createdAt: string;
+}
+
+export interface TargetMeterSummary {
+  totalPredictionsGiven: number;
+  targetsFullyAchieved: number;
+  partialProfitExits: number;
+  missedOrStopped: number;
+  activeOpenCount: number;
+  avgTargetAchievedPct: number;
+  avgPeakTargetPct: number;
+  exitsByChartChange: number;
+  exitsByConditionChange: number;
+  exitsByNewsChange: number;
+  exitsByStopLoss: number;
+}
+
+export interface DataProcurementItem {
+  id: string;
+  name: string;
+  category: 'Order Flow & Derivatives' | 'Index Leadership' | 'Global Macro & Risk' | 'Volatility & Breadth' | 'Event & News Wire';
+  source: string;
+  cadence: string;
+  status: 'LIVE' | 'CACHED' | 'PENDING';
+  latestReading: string;
+  purposeForTarget: string;
+  fetchedAt: string;
+}
+
+export interface HeavyweightQuote {
+  symbol: string;
+  name: string;
+  indexMembership: 'NIFTY_50' | 'BOTH';
+  weightPct: number;
+  lastPrice: number | null;
+  changePct: number | null;
+}
+
+export interface SectoralBreadthQuote {
+  name: string;
+  last: number | null;
+  changePct: number | null;
+}
+
+export interface InstitutionalSnapshot {
+  heavyweights: HeavyweightQuote[];
+  niftyHeavyweightScore: number; // -100 to +100 weighted directional thrust
+  bankHeavyweightScore: number;
+  heavyweightsAdvancing: number;
+  heavyweightsDeclining: number;
+  esFuturesChangePct: number | null;
+  nqFuturesChangePct: number | null;
+  usVix: number | null;
+  indiaVix: number | null;
+  indiaVixRankPct: number | null; // 0-100 percentile over 1Y
+  indiaVix52wLow: number | null;
+  indiaVix52wHigh: number | null;
+  sectors: SectoralBreadthQuote[];
+  globalRiskRegime: 'Risk-On' | 'Risk-Off' | 'Mixed';
+  institutionalBiasNote: string;
+  procurementRegistry: DataProcurementItem[];
+  fetchedAt: string;
+}
+
+export interface HistoricalSimulatedTrade {
+  id: string;
+  sourceKind: 'HISTORICAL_15M' | 'HISTORICAL_DAILY';
+  indexCode: ScannerIndexCode;
+  timeframe: ScannerTimeframe;
+  openedAt: string;
+  closedAt: string;
+  optionType: 'CE' | 'PE';
+  contractLabel: string;
+  strategyName: string;
+  marketRegime?: string;
+  strikePrice?: number;
+  lotSize?: number;
+  entryOptionPremium?: number;
+  exitOptionPremium?: number;
+  sampleSplit?: 'IN_SAMPLE_50' | 'OUT_OF_SAMPLE_50';
+  entrySpot: number;
+  targetSpot: number;
+  stopLossSpot: number;
+  exitSpot: number;
+  exitCategory: TradeExitCategory;
+  exitReason: string;
+  predictedWinOddsPct: number;
+  targetAchievedPct: number;
+  peakTargetPct?: number;
+  pnlPct: number;
+  profitInrPer1L: number;
+  cumulativeProfitInrPer1L: number;
+}
+
+export interface ForecastCalibrationBucket {
+  bucketLabel: string;
+  minProbPct: number;
+  maxProbPct: number;
+  sampleCount: number;
+  avgPredictedPct: number;
+  actualWinRatePct: number;
+  calibrationGapPct: number;
+}
+
+export interface ForecastCalibrationReport {
+  totalForecastsEvaluated: number;
+  brierScore: number;
+  expectedCalibrationErrorPct: number;
+  calibrationVerdict: 'Well-Calibrated' | 'Overconfident (Auto-Trimming)' | 'Underconfident (Conservative)' | 'Insufficient Data';
+  calibrationShiftPct: number;
+  buckets: ForecastCalibrationBucket[];
+  summaryNote: string;
+}
+
+export interface RegimeStrategyWeight {
+  strategyName: string;
+  regime: string;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  profitFactor: number;
+  avgPnlPct: number;
+  confidenceWeight: number;
+  statusNote: string;
+}
+
+export interface ProfitPerformanceSummary {
+  baselineRawProfitFactor: number;
+  institutionalProfitFactor: number;
+  inSampleProfitFactor?: number;
+  outOfSampleProfitFactor?: number;
+  outOfSampleTradesCount?: number;
+  outOfSampleWinRatePct?: number;
+  executionRealismNote?: string;
+  targetPfThreshold: number;
+  pfTargetMet: boolean;
+  liveNetProfitInrPer1L: number;
+  liveGrossProfitInrPer1L: number;
+  liveGrossLossInrPer1L: number;
+  liveTradesCount: number;
+  historicalNetProfitInrPer1L: number;
+  historicalGrossProfitInrPer1L: number;
+  historicalGrossLossInrPer1L: number;
+  historicalTradesCount: number;
+  combinedNetProfitInrPer1L: number;
+  combinedTotalRoiPct: number;
+  combinedWinRatePct: number;
+  combinedProfitFactor: number;
+  avgWinPct: number;
+  avgLossPct: number;
+  expectancyPerTradePct: number;
+  maxDrawdownPct: number;
+  totalTargetsHit: number;
+  totalEarlyExits: number;
+  totalStopLosses: number;
+  optimizationNote: string;
+}
+
+export interface LearningDashboardPayload {
+  weights: StrategyLearningWeight[];
+  regimeWeights?: RegimeStrategyWeight[];
+  recentTrades: JournalTradeRecord[];
+  calibration: TraderCalibrationState;
+  learningEpisodes: LearningEpisode[];
+  targetMeter: TargetMeterSummary;
+  institutionalSnapshot?: InstitutionalSnapshot;
+  profitPerformance?: ProfitPerformanceSummary;
+  forecastCalibration?: ForecastCalibrationReport;
+  historicalTrades?: HistoricalSimulatedTrade[];
+  overallSummary: {
+    totalTrades: number;
+    openTrades: number;
+    resolvedTrades: number;
+    overallWinRatePct: number | null;
+    avgPnlPct: number | null;
+    bestStrategy: string | null;
+    weakestStrategy: string | null;
+  };
+}
+
+
+
